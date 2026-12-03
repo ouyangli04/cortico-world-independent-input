@@ -1,4 +1,4 @@
-# Coopanion 独立输入 sidecar
+﻿# Coopanion 独立输入 sidecar
 # 移植自 dsh-independent-input（MIT，作者：冬草里的鱼），引擎逻辑基本原样保留。
 # Windows PowerShell 5.1, STA。一条 JSON 一行请求/响应。
 # 设计目标：默认不碰主人的真实光标和键盘焦点（UIA / 窗口消息），
