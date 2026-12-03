@@ -1,7 +1,6 @@
 {
   "name": "cortico-world-independent-input",
-  "version": "1.0.0",
-  "private": true,
+  "version": "1.0.1",
   "type": "module",
   "description": "Independent input for Coopanion: locate a window by title and click / type / press keys with UI Automation and window messages, without moving the real pointer.",
   "license": "MIT",

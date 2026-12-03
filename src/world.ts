@@ -16,16 +16,18 @@ import type { Language } from 'cortico/core/language.ts';
 import type { ToolDef, ToolOutcome, World, WorldHost, WorldWebUiDecl } from 'cortico/core/types.ts';
 import type { WorldDefinition } from 'cortico/world.ts';
 import { IndependentInput, phrases, type SidecarInputResult, type SidecarWindow, type TextLanguage } from './independent.ts';
-import { BUILTIN_CURSOR_STYLES, CURSOR_DEFAULTS, CURSOR_MODE_LABELS, OPERATE_LABELS, PERMISSION_CONFIG_GROUP, cursorConfigGroup, normalizeCursorConfig, type CursorConfig, type CursorMode } from './config.ts';
+import { BUILTIN_CURSOR_STYLES, CURSOR_DEFAULTS, CURSOR_MODE_LABELS, FALLBACK_CONFIG_GROUP, OPERATE_LABELS, PERMISSION_CONFIG_GROUP, cursorConfigGroup, normalizeCursorConfig, type CursorConfig, type CursorMode } from './config.ts';
 
 export interface IndependentConfig extends CursorConfig {
   enabled: boolean;
+  /** 后台投递无效时（终端这类窗口）是否回退到「切前台 + 真实键盘」。 */
+  frontFallback: boolean;
   /** 截图最长边（客户区超过时等比缩小）。 */
   maxWidth: number;
   maxHeight: number;
 }
 
-export const DEFAULTS: IndependentConfig = { enabled: false, maxWidth: 1280, maxHeight: 800, ...CURSOR_DEFAULTS };
+export const DEFAULTS: IndependentConfig = { enabled: false, frontFallback: false, maxWidth: 1280, maxHeight: 800, ...CURSOR_DEFAULTS };
 
 /** 内置样式名；overlay 的 cursorStyle 还能填自定义素材目录里的名字。 */
 export const CURSOR_STYLES: string[] = BUILTIN_CURSOR_STYLES;
@@ -74,6 +76,17 @@ function receipt(language: TextLanguage, action: string, title: string, r: Sidec
   if (r.paused) return language === 'en' ? 'Independent input is paused; nothing was done. Wait for the person, then resume.' : '独立输入已暂停，这次没有执行。等主人说继续，再 resume。';
   if (r.ok === false) return language === 'en' ? `[${action} failed] ${r.reason ?? ''} ${r.note ?? ''}` : `[${action} 失败] ${r.reason ?? ''} ${r.note ?? ''}`;
   const via = r.via ?? 'uia';
+  if (via === 'physical') {
+    const note = r.note ?? '';
+    return language === 'en'
+      ? `[${action}] 「${title}」 used the real keyboard (foreground fallback): the window was brought forward, so keyboard focus was taken for a moment and then returned to the previous window. ${note}`
+      : `[${action}] 「${title}」走的是前台回退——目标窗口被切到前台、用真实键盘${action === 'key' ? '按键' : '打字'}（会短暂抢焦点，结束后切回原窗口；真实鼠标指针没动）。${note}`;
+  }
+  if (via === 'message-hwnd') {
+    return language === 'en'
+      ? `[${action}] 「${title}」 posted as window messages; ${r.verified === true ? 'confirmed' : 'the window may ignore them — capture to verify'}.`
+      : `[${action}] 「${title}」用窗口消息投递；${r.verified === true ? '已确认' : '窗口不一定处理，用 capture 确认'}。`;
+  }
   if (via === 'clipboard-paste') {
     return language === 'en'
       ? `[${action}] 「${title}」 pasted via clipboard + Ctrl+V (non-ASCII, bypasses the IME); the target window was brought forward and the original clipboard was restored.`
@@ -101,6 +114,7 @@ export class IndependentWorld implements World {
       cursorMoveMs: () => (this.cfg.cursorMoveAnim ? this.cfg.cursorMoveMs : 0),
       cursorAllowed: () => this.cfg.allowCursorControl,
       operate: () => this.cfg.operateCursor,
+      frontFallback: () => this.cfg.frontFallback,
       log: (message) => this.host?.log?.warn?.(`[independent-input] ${message}`),
     });
   }
@@ -157,6 +171,9 @@ export class IndependentWorld implements World {
       'ii.operate': this.cfg.operateCursor === 'real'
         ? (t === 'en' ? 'real cursor: actions move the real pointer and take keyboard focus' : '真光标：动作会移动真实鼠标并抢键盘焦点')
         : (t === 'en' ? 'AI cursor: actions never touch the real pointer' : 'AI 光标：动作不碰真实鼠标'),
+      'ii.fallback': this.cfg.frontFallback
+        ? (t === 'en' ? 'Foreground fallback ON: terminals and self-drawn windows get the real keyboard (focus is taken for a moment, then returned)' : '前台回退：开（终端这类窗口会自动切前台用真实键盘，短暂抢焦点后切回）')
+        : (t === 'en' ? 'Foreground fallback OFF: terminals and self-drawn windows refuse background input — tell the person instead of retrying' : '前台回退：关（终端这类窗口会拒绝后台投递；遇到就告诉主人，不要反复重试）'),
     };
   }
 
@@ -191,6 +208,7 @@ export class IndependentWorld implements World {
           clicks: { type: 'integer', minimum: 1, maximum: 3, description: '1 single (default), 2 double' },
           text: { type: 'string', maxLength: 2000, description: 'Text to type; with x,y it goes to the control there, else to the focused input' },
           replace: { type: 'boolean', description: 'type: true replaces the control content, false (default) appends' },
+          mode: { type: 'string', enum: ['auto', 'physical'], description: 'type/key: auto = background window messages (default); physical = bring the window forward and type with the real keyboard, restoring focus afterwards (needs the fallback switch on, or real-cursor mode)' },
           keys: { type: 'string', description: 'key: "ctrl+s", "alt+f4", "ctrl+a delete"' },
           fullWindow: { type: 'boolean', description: 'capture: true includes the title bar and frame; default false = client area only' },
           show: { type: 'boolean', description: 'overlay: false hides the AI cursor; default true shows it again' },
@@ -337,7 +355,7 @@ export class IndependentWorld implements World {
         if (blocked) return { text: blocked, failed: true };
         const text = typeof args.text === 'string' ? args.text : '';
         if (!text) return { text: t.emptyText, failed: true };
-        const r = await this.engine.type({ hwnd: win.hwnd, text, replace: args.replace === true, ...(x !== undefined && y !== undefined ? { x, y } : {}), client: true });
+        const r = await this.engine.type({ hwnd: win.hwnd, text, replace: args.replace === true, ...(x !== undefined && y !== undefined ? { x, y } : {}), client: true, ...(args.mode === 'physical' ? { mode: 'physical' as const } : {}) });
         return { text: receipt(language, 'type', win.title, r) + this.realNote(language), failed: r.ok === false || r.paused ? true : undefined };
       }
       if (action === 'key') {
@@ -346,7 +364,7 @@ export class IndependentWorld implements World {
         const keys = typeof args.keys === 'string' ? args.keys.trim() : '';
         if (!keys) return { text: t.emptyKeys, failed: true };
         // sidecar 自己解析 "ctrl+s" 这种写法；这里只支持单个组合键。
-        const r = await this.engine.key({ hwnd: win.hwnd, keys, ...(x !== undefined && y !== undefined ? { x, y } : {}), client: true });
+        const r = await this.engine.key({ hwnd: win.hwnd, keys, ...(x !== undefined && y !== undefined ? { x, y } : {}), client: true, ...(args.mode === 'physical' ? { mode: 'physical' as const } : {}) });
         return { text: receipt(language, 'key', win.title, r) + this.realNote(language), failed: r.ok === false || r.paused ? true : undefined };
       }
       return { text: language === 'en' ? `Unknown action "${action}".` : `不认识的 action「${action}」。`, failed: true };
@@ -370,9 +388,11 @@ export class IndependentWorld implements World {
           { name: 'ii.coords', description: '坐标的含义。' },
           { name: 'ii.cursor', description: 'AI 光标的样式、显示方式和大小。' },
           { name: 'ii.permission', description: '是否允许助手修改光标。' },
+          { name: 'ii.operate', description: '助手操作时用真实鼠标/键盘还是只做后台输入。' },
+          { name: 'ii.fallback', description: '后台投递无效时（终端这类窗口）是否回退到前台键盘。' },
         ],
       }],
-      config: [PERMISSION_CONFIG_GROUP, cursorConfigGroup(this.stylesNow())],
+      config: [PERMISSION_CONFIG_GROUP, FALLBACK_CONFIG_GROUP, cursorConfigGroup(this.stylesNow())],
     };
   }
 }
@@ -409,6 +429,7 @@ export const definition: WorldDefinition<IndependentConfig> = {
           clicks: { type: 'integer' },
           text: { type: 'string' },
           replace: { type: 'boolean' },
+          mode: { type: 'string', enum: ['auto', 'physical'] },
           keys: { type: 'string' },
           fullWindow: { type: 'boolean' },
           show: { type: 'boolean' },

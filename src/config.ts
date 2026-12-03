@@ -177,6 +177,26 @@ export const PERMISSION_CONFIG_GROUP: ConfigGroup = {
   },
 };
 
+/** 「回退」配置组：后台投递对终端、自绘界面无效时怎么办。 */
+export const FALLBACK_CONFIG_GROUP: ConfigGroup = {
+  id: 'world:independent-input.fallback',
+  owner: 'world:independent-input',
+  schema: {
+    type: 'object',
+    title: '回退',
+    description: '有些窗口（终端、自绘界面）根本不看投递过去的窗口消息，后台打字、按键会悄无声息地失败。这里决定遇到它们怎么办。',
+    properties: {
+      'worlds.independent-input.frontFallback': {
+        type: 'boolean',
+        title: '后台无效时回退前台键盘',
+        'x-hot': false,
+        'x-warning': true,
+        description: '开 = 认出终端这类窗口后，自动把目标窗口切到前台、用真实键盘打字 / 按键，打完把焦点切回原来的窗口；会短暂抢一下焦点，真实鼠标指针不动。关 = 不抢焦点，直接回报「这个窗口不认后台输入」，由助手来问你。选了「真光标」时不受这个开关影响。改完下一次会话生效。',
+      },
+    },
+  },
+};
+
 /** 兼容旧值（companion/clean）和中文标签，统一成内部值。 */
 function modeOf(raw: unknown): CursorMode | undefined {
   if (typeof raw !== 'string') return undefined;

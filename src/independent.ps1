@@ -1,4 +1,4 @@
-﻿# Coopanion 独立输入 sidecar
+# Coopanion 独立输入 sidecar
 # 移植自 dsh-independent-input（MIT，作者：冬草里的鱼），引擎逻辑基本原样保留。
 # Windows PowerShell 5.1, STA。一条 JSON 一行请求/响应。
 # 设计目标：默认不碰主人的真实光标和键盘焦点（UIA / 窗口消息），
@@ -55,6 +55,9 @@ $script:allowCursor = $true
 if ($env:COOPANION_INPUT_ALLOW_CURSOR -eq '0' -or $env:COOPANION_INPUT_ALLOW_CURSOR -eq 'false') { $script:allowCursor = $false }
 # 操作方式：ai = AI 光标覆盖层（不碰真实鼠标）；real = 走真实鼠标/键盘（原来的 physical 方式）。
 $script:useReal = ($env:COOPANION_INPUT_OPERATE -eq 'real')
+# 前台回退：后台投递（窗口消息）对终端、自绘界面这类窗口无效时，允许把目标窗口切到前台、
+# 用真实键盘打一下，打完再切回原来的窗口；不碰真实鼠标指针。默认关。
+$script:allowFallback = ($env:COOPANION_INPUT_FALLBACK -eq '1' -or $env:COOPANION_INPUT_FALLBACK -eq 'true')
 # 用户显式 overlay show:false 之后才为 true；陪伴模式下内部动作不许把光标收起来。
 $script:explicitHidden = $false
 # AI 光标样式：主人给的 15 只光标里选一只；自定义目录里的名字在 main 里补进来后再校验。
@@ -2168,10 +2171,10 @@ function Invoke-Request($req) {
       if ($null -ne $paused) { return $paused }
       if ($script:cursorMode -ne 'companion') { [DshOverlay]::Hide() }
 
-      if ($mode -eq 'physical' -and -not $script:useReal) {
+      if ($mode -eq 'physical' -and -not $script:useReal -and -not $script:allowFallback) {
         return @{
           ok = $false; reason = 'physical-keyboard-forbidden'; strictNoFocusSteal = $true
-          note = '严格禁止抢输入焦点；physical 键盘会切前台，已禁用。请用 type 的 auto（UIA Value / 窗口消息）'
+          note = '严格禁止抢输入焦点；physical 键盘会切前台，已禁用。到 设置 → 独立输入 → 回退 打开「后台无效时回退前台键盘」，或改用 type 的 auto（UIA Value / 窗口消息）'
         }
       }
       $targetHwnd = [long]$req.hwnd
@@ -2223,12 +2226,25 @@ function Invoke-Request($req) {
           Restore-ClipboardSafe $savedText $savedObj
         }
       }
-      if ($script:useReal) {
+      # 终端类窗口（conhost / Windows Terminal 等）自己读控制台输入，不处理投递过来的 WM_CHAR，
+      # 所以 auto 模式先认出它们：开了前台回退就自动改走 physical，没开就明确失败并指出开关在哪。
+      $rootClass = [DshInput]::WindowClass($root)
+      if ($mode -eq 'auto' -and $rootClass -match 'ConsoleWindowClass|CASCADIA_HOSTING|PseudoConsoleWindow|mintty') {
+        if ($script:allowFallback) { $mode = 'physical' }
+        else {
+          return @{
+            ok = $false; reason = 'terminal-ignores-background-input'; terminal = $rootClass; verified = $false
+            note = '这个窗口是终端，不接收后台投递的文字（投了也打不进去）。到 设置 → 独立输入 → 回退 打开「后台无效时回退前台键盘」，或者让助手用 mode=physical。'
+          }
+        }
+      }
+      if ($script:useReal -or $mode -eq 'physical') {
         try {
           $prev = [DshInput]::FocusWindow($root)
           [DshInput]::PhysicalText($text)
           if ($prev -ne [IntPtr]::Zero) { [DshInput]::FocusWindow($prev) | Out-Null }
-          return @{ ok = $true; via = 'physical'; hwnd = [long]$root; verified = $false; note = '真光标模式：真实键盘输入（会抢焦点，结束后切回原窗口）' }
+          $viaNote = if ($script:useReal) { '真光标模式：真实键盘输入（会抢焦点，结束后切回原窗口）' } else { '前台回退：这个窗口不认后台投递，已切到前台用真实键盘打（会抢焦点，结束后切回原窗口）' }
+          return @{ ok = $true; via = 'physical'; hwnd = [long]$root; verified = $false; note = $viaNote }
         } catch {
           return @{ ok = $false; reason = 'physical-failed'; error = $_.Exception.Message }
         }
@@ -2291,10 +2307,10 @@ function Invoke-Request($req) {
       }
       if ($chords.Count -eq 0) { return @{ ok = $false; reason = 'keys required' } }
 
-      if ($mode -eq 'physical' -and -not $script:useReal) {
+      if ($mode -eq 'physical' -and -not $script:useReal -and -not $script:allowFallback) {
         return @{
           ok = $false; reason = 'physical-keyboard-forbidden'; strictNoFocusSteal = $true
-          note = '严格禁止抢输入焦点；physical 键盘会切前台，已禁用。请用 key 的 auto（窗口消息）'
+          note = '严格禁止抢输入焦点；physical 键盘会切前台，已禁用。到 设置 → 独立输入 → 回退 打开「后台无效时回退前台键盘」，或改用 key 的 auto（窗口消息）'
         }
       }
       $targetHwnd = [long]$req.hwnd
@@ -2307,14 +2323,26 @@ function Invoke-Request($req) {
       $target = [IntPtr]$targetHwnd
       if (-not [DshInput]::IsWindow($target)) { return @{ ok = $false; reason = 'target-hwnd-invalid'; hwnd = $targetHwnd } }
       $root = [DshInput]::RootOf($target)
-      if ($script:useReal) {
+      # 终端类窗口不处理投递的 WM_KEYDOWN，auto 模式先认出它们（同 type）。
+      $rootClass = [DshInput]::WindowClass($root)
+      if ($mode -eq 'auto' -and $rootClass -match 'ConsoleWindowClass|CASCADIA_HOSTING|PseudoConsoleWindow|mintty') {
+        if ($script:allowFallback) { $mode = 'physical' }
+        else {
+          return @{
+            ok = $false; reason = 'terminal-ignores-background-input'; terminal = $rootClass; verified = $false
+            note = '这个窗口是终端，不接收后台投递的按键（投了也没反应）。到 设置 → 独立输入 → 回退 打开「后台无效时回退前台键盘」，或者让助手用 mode=physical。'
+          }
+        }
+      }
+      if ($script:useReal -or $mode -eq 'physical') {
         try {
           $vkList = New-Object 'System.Collections.Generic.List[UInt16]'
           foreach ($chord in $chords) { foreach ($k in $chord) { $vkList.Add([UInt16][int]$k.vk) } }
           $prev = [DshInput]::FocusWindow($root)
           [DshInput]::PhysicalKeySequence($vkList.ToArray())
           if ($prev -ne [IntPtr]::Zero) { [DshInput]::FocusWindow($prev) | Out-Null }
-          return @{ ok = $true; via = 'physical'; hwnd = [long]$root; keys = $raw; verified = $false; note = '真光标模式：真实按键（会抢焦点，结束后切回原窗口）' }
+          $viaNote = if ($script:useReal) { '真光标模式：真实按键（会抢焦点，结束后切回原窗口）' } else { '前台回退：这个窗口不认后台投递，已切到前台用真实按键（会抢焦点，结束后切回原窗口）' }
+          return @{ ok = $true; via = 'physical'; hwnd = [long]$root; keys = $raw; verified = $false; note = $viaNote }
         } catch {
           return @{ ok = $false; reason = 'physical-failed'; error = $_.Exception.Message }
         }
@@ -2495,7 +2523,7 @@ try {
   [DshOverlay]::SetSize($script:cursorSize)
   [DshOverlay]::SetAnimation($script:cursorAnimMs)
   # 只有「真光标」模式并且权限打开时才允许 physical，否则一律拒绝。
-  [DshInput]::SetAllowPhysical(($script:useReal -and $script:allowCursor))
+  [DshInput]::SetAllowPhysical((($script:useReal -and $script:allowCursor) -or $script:allowFallback))
 } catch { }
 
 # 陪伴模式：sidecar 一起来就把 AI 光标亮出来（放在主屏工作区中心），

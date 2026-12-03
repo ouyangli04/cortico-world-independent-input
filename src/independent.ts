@@ -119,6 +119,8 @@ export interface IndependentOptions {
   cursorAllowed?: () => boolean;
   /** 助手操作时用哪种光标：ai = 覆盖层；real = 真实鼠标/键盘。 */
   operate?: () => 'ai' | 'real';
+  /** 后台投递无效时是否允许回退到「切前台 + 真实键盘」（只动键盘，不动指针）。 */
+  frontFallback?: () => boolean;
   log?: (message: string, meta?: Record<string, unknown>) => void;
 }
 
@@ -180,6 +182,7 @@ export class IndependentInput {
       COOPANION_INPUT_CURSOR_ANIM_MS: String(this.opts.cursorMoveMs?.() ?? 200),
       COOPANION_INPUT_ALLOW_CURSOR: this.opts.cursorAllowed?.() === false ? '0' : '1',
       COOPANION_INPUT_OPERATE: this.opts.operate?.() ?? 'ai',
+      COOPANION_INPUT_FALLBACK: this.opts.frontFallback?.() === true ? '1' : '0',
     };
     const proc = spawn(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', sidecar], {
       windowsHide: true,
@@ -327,12 +330,12 @@ export class IndependentInput {
     return this.request<SidecarInputResult>('click', { ...args, mode: 'auto' });
   }
 
-  async type(args: { hwnd: number; text: string; replace: boolean; x?: number; y?: number; client?: boolean }): Promise<SidecarInputResult> {
-    return this.request<SidecarInputResult>('type', { ...args, mode: 'auto' }, 60_000);
+  async type(args: { hwnd: number; text: string; replace: boolean; x?: number; y?: number; client?: boolean; mode?: 'auto' | 'physical' }): Promise<SidecarInputResult> {
+    return this.request<SidecarInputResult>('type', { ...args, mode: args.mode ?? 'auto' }, 60_000);
   }
 
-  async key(args: { hwnd: number; keys: string; chords?: Array<Array<{ vk: number; extended: boolean }>>; x?: number; y?: number; client?: boolean }): Promise<SidecarInputResult> {
-    return this.request<SidecarInputResult>('key', { ...args, mode: 'auto' });
+  async key(args: { hwnd: number; keys: string; chords?: Array<Array<{ vk: number; extended: boolean }>>; x?: number; y?: number; client?: boolean; mode?: 'auto' | 'physical' }): Promise<SidecarInputResult> {
+    return this.request<SidecarInputResult>('key', { ...args, mode: args.mode ?? 'auto' });
   }
 
   /** 目标窗口客户区截图：PrintWindow 优先，超过上限时等比缩小。 */
