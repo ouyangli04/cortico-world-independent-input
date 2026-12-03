@@ -1,0 +1,44 @@
+{
+  "name": "cortico-world-independent-input",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Independent input for Coopanion: locate a window by title and click / type / press keys with UI Automation and window messages, without moving the real pointer.",
+  "license": "MIT",
+  "author": "cortico-world-independent-input contributors (upstream engine: 冬草里的鱼 / dongcaodeliyu)",
+  "contributors": [
+    "冬草里的鱼 (upstream dsh-independent-input)"
+  ],
+  "homepage": "https://github.com/dongcaodeliyu/dsh-independent-input",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dongcaodeliyu/dsh-independent-input"
+  },
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "INDEPENDENT-NOTICE.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "cortico-world",
+    "cortico",
+    "computer-use",
+    "uia",
+    "windows",
+    "accessibility",
+    "automation"
+  ],
+  "cortico": {
+    "kind": "world",
+    "api": 6,
+    "displayName": "独立输入"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
